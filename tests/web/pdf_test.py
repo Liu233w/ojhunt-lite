@@ -1,6 +1,7 @@
 """Tests for PDF generation and data extraction (web/pdf.py and /api/pdf/* routes)."""
 
 import base64
+import io
 from datetime import UTC
 from datetime import datetime as _datetime
 from unittest.mock import patch
@@ -8,10 +9,14 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 from fpdf import FPDF
+from pypdf import PdfReader
 
+from ojhunt.crawlers import crawlers as crawler_registry
 from ojhunt.web.app import app
 from ojhunt.web.pdf import (
+    DATA_BEGIN,
     HistoryEntry,
+    PdfCrawlerResult,
     PdfQueryItem,
     PdfSettings,
     PdfSnapshot,
@@ -415,3 +420,149 @@ def test_api_generate_non_ojhunt_pdf_treated_as_first_time():
     pdf_bytes = base64.b64decode(response.json()["pdf_b64"])
     extracted = extract_data(pdf_bytes)
     assert len(extracted.history) == 1
+
+
+# ---------------------------------------------------------------------------
+# Crawler list in the PDF differs from the registry
+#
+# A PDF outlives the crawler list it was written with: a crawler can be removed
+# after the PDF was saved, and a crawler can be added that the PDF never saw.
+# The server passes crawler names through untouched. The client drops names
+# missing from the registry when it loads the settings into the UI.
+# ---------------------------------------------------------------------------
+
+_DELETED_CRAWLER = "deleted_oj"
+
+
+def _settings_with_deleted_crawler(username: str = "tourist") -> PdfSettings:
+    assert _DELETED_CRAWLER not in crawler_registry, (
+        f"{_DELETED_CRAWLER!r} must stand for a crawler that no longer exists"
+    )
+    return PdfSettings(
+        username=username,
+        queries=[
+            PdfQueryItem(crawler="codeforces", username=username),
+            PdfQueryItem(crawler=_DELETED_CRAWLER, username=username),
+        ],
+    )
+
+
+def _visible_text(pdf_bytes: bytes) -> str:
+    text = "\n".join(
+        page.extract_text() or "" for page in PdfReader(io.BytesIO(pdf_bytes)).pages
+    )
+    return text.split(DATA_BEGIN)[0]
+
+
+def test_roundtrip_keeps_crawler_missing_from_registry():
+    settings = _settings_with_deleted_crawler()
+    pdf_bytes = generate_pdf(
+        settings,
+        [_history_entry("2026-03-28", 42)],
+        PdfSnapshot(totalSolved=42, totalSubmissions=100, username="tourist"),
+    )
+
+    extracted = extract_data(pdf_bytes)
+    assert extracted.settings == settings, "extract must not drop an unknown crawler"
+
+
+def test_generate_pdf_renders_table_row_for_crawler_missing_from_registry():
+    snapshot = PdfSnapshot(
+        totalSolved=42,
+        totalSubmissions=100,
+        username="tourist",
+        results=[
+            PdfCrawlerResult(
+                crawler=_DELETED_CRAWLER, username="tourist", solved=7, submissions=9
+            ),
+        ],
+    )
+    pdf_bytes = generate_pdf(_settings_with_deleted_crawler(), [], snapshot)
+
+    visible = _visible_text(pdf_bytes)
+    assert _DELETED_CRAWLER in visible, "the unknown crawler keeps its table row"
+    assert "codeforces tourist - -" in visible, (
+        "a query without a result shows '-' for solved and submissions"
+    )
+
+
+def test_generate_pdf_ignores_result_for_crawler_not_in_settings():
+    snapshot = PdfSnapshot(
+        totalSolved=42,
+        totalSubmissions=100,
+        username="tourist",
+        results=[
+            PdfCrawlerResult(
+                crawler=_DELETED_CRAWLER, username="tourist", solved=7, submissions=9
+            ),
+        ],
+    )
+    pdf_bytes = generate_pdf(_settings(), [], snapshot)
+
+    visible = _visible_text(pdf_bytes)
+    assert _DELETED_CRAWLER not in visible, (
+        "the table lists the settings' queries, not every result"
+    )
+
+
+def test_api_extract_returns_crawler_missing_from_registry():
+    settings = _settings_with_deleted_crawler()
+    pdf_bytes = generate_pdf(
+        settings,
+        [_history_entry("2026-03-28", 42)],
+        PdfSnapshot(totalSolved=42, totalSubmissions=100, username="tourist"),
+    )
+
+    response = _extract(pdf_bytes)
+    assert response.status_code == 200
+    assert response.json()["settings"] == settings.model_dump(), (
+        "the client, not the server, filters crawlers it does not know"
+    )
+
+
+def test_api_generate_keeps_history_when_crawler_list_changes():
+    """History from a PDF saved with a since-deleted crawler merges into the new PDF."""
+    old_settings = _settings_with_deleted_crawler()
+    new_settings = PdfSettings(
+        username="tourist",
+        queries=[
+            PdfQueryItem(crawler="codeforces", username="tourist"),
+            PdfQueryItem(crawler="atcoder", username="tourist"),
+        ],
+    )
+    snapshot = {
+        "totalSolved": 42,
+        "totalSubmissions": 100,
+        "username": "tourist",
+        "timezone": "UTC",
+        "results": [
+            {
+                "crawler": _DELETED_CRAWLER,
+                "username": "tourist",
+                "solved": 7,
+                "submissions": 9,
+            }
+        ],
+    }
+
+    with patch("ojhunt.web.api.compute_day_key", return_value="2026-03-28"):
+        r1 = _generate(snapshot, old_settings)
+    assert r1.status_code == 200, (
+        "the server accepts a crawler missing from the registry"
+    )
+    old_pdf = base64.b64decode(r1.json()["pdf_b64"])
+
+    with patch("ojhunt.web.api.compute_day_key", return_value="2026-03-29"):
+        r2 = _generate(
+            {**snapshot, "totalSolved": 50, "results": []},
+            new_settings,
+            previous_pdf_bytes=old_pdf,
+        )
+    assert r2.status_code == 200
+
+    extracted = extract_data(base64.b64decode(r2.json()["pdf_b64"]))
+    assert [e.key for e in extracted.history] == ["2026-03-28", "2026-03-29"]
+    assert [e.totalSolved for e in extracted.history] == [42, 50]
+    assert extracted.settings == new_settings, (
+        "the new PDF stores the current crawler list, not the old one"
+    )
