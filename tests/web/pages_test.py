@@ -9,6 +9,7 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
+from ojhunt.crawlers import crawlers as crawler_registry
 from ojhunt.web.app import app
 from ojhunt.web.pages import router as pages_router
 from ojhunt.web.pdf import (
@@ -416,3 +417,49 @@ def test_junk_page_is_excluded_from_the_index(path):
         f"{path} answers 200, so without noindex a search engine can index it"
     )
     assert _canonical(html) is None, f"{path} must not claim a canonical URL"
+
+
+def test_pdf_merge_with_different_crawler_lists():
+    """One PDF lists a since-deleted crawler, the other a newer crawler."""
+    deleted_crawler = "deleted_oj"
+    assert deleted_crawler not in crawler_registry, (
+        f"{deleted_crawler!r} must stand for a crawler that no longer exists"
+    )
+    settings_old = PdfSettings(
+        username="tourist",
+        queries=[
+            PdfQueryItem(crawler="codeforces", username="tourist"),
+            PdfQueryItem(crawler=deleted_crawler, username="tourist"),
+        ],
+    )
+    settings_new = PdfSettings(
+        username="tourist",
+        queries=[
+            PdfQueryItem(crawler="codeforces", username="tourist"),
+            PdfQueryItem(crawler="atcoder", username="tourist"),
+        ],
+    )
+    pdf_old = generate_pdf(
+        settings_old,
+        [_history_entry("2026-03-27", 30, "tourist")],
+        PdfSnapshot(totalSolved=30, totalSubmissions=60, username="tourist"),
+    )
+    pdf_new = generate_pdf(
+        settings_new,
+        [_history_entry("2026-03-28", 42, "tourist")],
+        PdfSnapshot(totalSolved=42, totalSubmissions=84, username="tourist"),
+    )
+
+    response = client.post(
+        "/pdf/merge",
+        files={
+            "pdf_a": ("a.pdf", pdf_old, "application/pdf"),
+            "pdf_b": ("b.pdf", pdf_new, "application/pdf"),
+        },
+    )
+    assert response.headers["content-type"] == "application/pdf"
+    merged = extract_data(response.content)
+    assert [e.key for e in merged.history] == ["2026-03-27", "2026-03-28"]
+    assert merged.settings == settings_old, (
+        "settings come from pdf_a as stored, unknown crawler included"
+    )
