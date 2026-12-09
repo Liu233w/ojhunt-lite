@@ -2,18 +2,21 @@
 
 import base64
 import io
-from datetime import UTC
+from datetime import UTC, date
 from datetime import datetime as _datetime
 from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 from fpdf import FPDF
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from pypdf import PdfReader
 
 from ojhunt.crawlers import crawlers as crawler_registry
 from ojhunt.web.app import app
 from ojhunt.web.pdf import (
+    _PRIMARY_FONT,
     DATA_BEGIN,
     HistoryEntry,
     PdfCrawlerResult,
@@ -198,6 +201,17 @@ def test_roundtrip_settings_and_history():
     assert len(extracted.history) == 1
     assert extracted.history[0].key == "2026-03-28"
     assert extracted.history[0].totalSolved == 42
+
+
+@pytest.mark.parametrize("username", ["a\x85b", "caf\xe9\x9f"])
+def test_roundtrip_keeps_c1_control_characters(username):
+    settings = _settings(username)
+    snapshot = PdfSnapshot(totalSolved=1, totalSubmissions=1, username=username)
+    pdf_bytes = generate_pdf(settings, [_history_entry("2026-03-28", 1)], snapshot)
+
+    assert extract_data(pdf_bytes).settings == settings, (
+        "extract_data strips control characters, so the embedded JSON must escape them"
+    )
 
 
 def test_extract_data_invalid_pdf():
@@ -566,3 +580,79 @@ def test_api_generate_keeps_history_when_crawler_list_changes():
     assert extracted.settings == new_settings, (
         "the new PDF stores the current crawler list, not the old one"
     )
+
+
+# ---------------------------------------------------------------------------
+# Property tests
+# ---------------------------------------------------------------------------
+
+_DAY_KEYS = st.dates(min_value=date(2026, 1, 1), max_value=date(2026, 1, 10)).map(
+    date.isoformat
+)
+_HISTORY_ENTRIES = st.builds(
+    _history_entry,
+    day_key=_DAY_KEYS,
+    solved=st.integers(min_value=0, max_value=1000),
+    submissions=st.integers(min_value=0, max_value=1000),
+)
+
+
+@given(st.lists(_HISTORY_ENTRIES, unique_by=lambda e: e.key), _HISTORY_ENTRIES)
+def test_merge_history_upserts_one_day(existing, new_entry):
+    merged = merge_history(existing, new_entry)
+    keys = [e.key for e in merged]
+
+    assert keys == sorted(set(keys)), "keys are unique and ascending"
+    assert set(keys) == {e.key for e in existing} | {new_entry.key}
+    by_key = {e.key: e for e in merged}
+    for entry in existing:
+        if entry.key != new_entry.key:
+            assert by_key[entry.key] == entry, "other days are left alone"
+    candidates = [new_entry, *(e for e in existing if e.key == new_entry.key)]
+    assert by_key[new_entry.key] in candidates, "the day keeps one of its own entries"
+
+
+@given(st.lists(_HISTORY_ENTRIES), st.randoms())
+def test_merge_history_keeps_best_solved_whatever_the_order(entries, random):
+    def fold(items):
+        history = []
+        for entry in items:
+            history = merge_history(history, entry)
+        return {e.key: e.totalSolved for e in history}
+
+    best: dict[str, int] = {}
+    for entry in entries:
+        best[entry.key] = max(best.get(entry.key, 0), entry.totalSolved)
+    assert fold(entries) == best
+    assert fold(random.sample(entries, len(entries))) == best
+
+
+# Without a Unicode font the report falls back to Helvetica, which only encodes latin-1,
+# and the username is also printed in the visible part of the report.
+_PDF_TEXT = st.text(
+    st.characters(codec="utf-8" if _PRIMARY_FONT else "latin-1"), max_size=20
+)
+_PDF_SETTINGS = st.builds(
+    PdfSettings,
+    username=_PDF_TEXT,
+    queries=st.lists(
+        st.builds(PdfQueryItem, crawler=_PDF_TEXT, username=_PDF_TEXT), max_size=3
+    ),
+)
+
+
+@settings(max_examples=20, deadline=None)
+@given(
+    _PDF_SETTINGS,
+    st.lists(_HISTORY_ENTRIES, unique_by=lambda e: e.key, max_size=5).map(
+        lambda entries: sorted(entries, key=lambda e: e.key)
+    ),
+)
+def test_pdf_round_trip_keeps_settings_and_history(pdf_settings, history):
+    snapshot = PdfSnapshot(
+        totalSolved=0, totalSubmissions=0, username=pdf_settings.username
+    )
+    extracted = extract_data(generate_pdf(pdf_settings, history, snapshot))
+
+    assert extracted.settings == pdf_settings
+    assert extracted.history == history

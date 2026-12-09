@@ -3,6 +3,8 @@ Unit tests for cli/parser.py
 """
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from ojhunt.cli.models import Query
 from ojhunt.cli.parser import parse_args, parse_crawler_login, parse_positional
@@ -67,6 +69,12 @@ class TestParsePositional:
         """Test error when @ has empty username."""
         with pytest.raises(ValueError) as exc_info:
             parse_positional(["@codeforces"], None)
+        assert "Empty username" in str(exc_info.value)
+
+    def test_empty_username_before_password_error(self):
+        """Test error when only a password precedes the @."""
+        with pytest.raises(ValueError) as exc_info:
+            parse_positional([":secret@codeforces"], None)
         assert "Empty username" in str(exc_info.value)
 
     def test_empty_crawler_error(self):
@@ -327,3 +335,43 @@ class TestJsonFlag:
         args, _, _ = parse_args(["--list", "--json"])
         assert args.list is True
         assert args.json is True
+
+
+_USERNAMES = st.text(st.characters(exclude_characters=":"), min_size=1)
+_PASSWORDS = st.text()
+_CRAWLERS = st.text(st.characters(exclude_characters="@"), min_size=1)
+
+
+class TestParserProperties:
+    """Property tests: any well-formed query string parses back into its parts."""
+
+    @given(username=_USERNAMES, password=_PASSWORDS, crawler=_CRAWLERS)
+    def test_positional_with_password_round_trips(self, username, password, crawler):
+        result = parse_positional([f"{username}:{password}@{crawler}"], None)
+        assert result == [Query(crawler=crawler, username=username, password=password)]
+
+    @given(username=_USERNAMES, crawler=_CRAWLERS)
+    def test_positional_without_password_round_trips(self, username, crawler):
+        result = parse_positional([f"{username}@{crawler}"], None)
+        assert result == [Query(crawler=crawler, username=username, password=None)]
+
+    @given(st.text(st.sampled_from("ab:@")))
+    def test_positional_rejects_or_fills_every_field(self, arg):
+        try:
+            [query] = parse_positional([arg], None)
+        except ValueError:
+            return
+        assert query.username, f"{arg!r} parsed to an empty username"
+        assert query.crawler, f"{arg!r} parsed to an empty crawler"
+
+    @given(
+        st.lists(
+            st.tuples(_USERNAMES, _PASSWORDS, _CRAWLERS),
+            unique_by=lambda login: login[2],
+        )
+    )
+    def test_crawler_login_round_trips(self, logins):
+        values = [f"{user}:{password}@{crawler}" for user, password, crawler in logins]
+        assert parse_crawler_login(values) == {
+            crawler: (user, password) for user, password, crawler in logins
+        }

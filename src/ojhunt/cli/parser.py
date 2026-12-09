@@ -6,6 +6,7 @@ import argparse
 import sys
 
 from ojhunt.cli.models import Query
+from ojhunt.core.checks import require
 from ojhunt.core.models import CrawlerInfo
 
 
@@ -27,34 +28,27 @@ def parse_crawler_login(values: list[str] | None) -> dict[str, tuple[str, str]]:
         return result
 
     for value in values:
-        if "@" not in value:
-            raise ValueError(
-                f"Invalid login format: {value}. Expected user:pass@crawler"
-            )
+        require(
+            "@" in value, f"Invalid login format: {value}. Expected user:pass@crawler"
+        )
 
         last_at = value.rfind("@")
         crawler = value[last_at + 1 :]
         credentials = value[:last_at]
 
-        if not crawler:
-            raise ValueError(f"Empty crawler name in login: {value}")
-        if not credentials:
-            raise ValueError(f"Empty credentials in login: {value}")
-
-        if ":" not in credentials:
-            raise ValueError(
-                f"Missing password in login: {value}. Expected user:pass@crawler"
-            )
+        require(crawler, f"Empty crawler name in login: {value}")
+        require(credentials, f"Empty credentials in login: {value}")
+        require(
+            ":" in credentials,
+            f"Missing password in login: {value}. Expected user:pass@crawler",
+        )
 
         first_colon = credentials.find(":")
         username = credentials[:first_colon]
         password = credentials[first_colon + 1 :]
 
-        if not username:
-            raise ValueError(f"Empty username in login: {value}")
-
-        if crawler in result:
-            raise ValueError(f"Duplicate login for crawler '{crawler}'")
+        require(username, f"Empty username in login: {value}")
+        require(crawler not in result, f"Duplicate login for crawler '{crawler}'")
 
         result[crawler] = (username, password)
 
@@ -217,15 +211,14 @@ def parse_positional(args: list[str], default_username: str | None) -> list[Quer
             credentials = arg[:last_at]
             crawler = arg[last_at + 1 :]
 
-            if not credentials:
-                raise ValueError(f"Empty username in query: {arg}")
-            if not crawler:
-                raise ValueError(f"Empty crawler name in query: {arg}")
+            require(credentials, f"Empty username in query: {arg}")
+            require(crawler, f"Empty crawler name in query: {arg}")
 
             if ":" in credentials:
                 first_colon = credentials.find(":")
                 username = credentials[:first_colon]
                 password = credentials[first_colon + 1 :]
+                require(username, f"Empty username in query: {arg}")
             else:
                 username = credentials
                 password = None
