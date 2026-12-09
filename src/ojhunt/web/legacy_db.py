@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ojhunt.core.checks import require
 from ojhunt.web.pdf import (
     HistoryEntry,
     PdfCrawlerResult,
@@ -250,8 +251,7 @@ def export_user_pdf(username: str) -> bytes:
     con = sqlite3.connect(db_path)
     try:
         matches = find_user(con, username)
-        if not matches:
-            raise ValueError(f"Username '{username}' not found in legacy data")
+        require(matches, f"Username '{username}' not found in legacy data")
 
         match = matches[0]
         user_id = match["user_id"]
