@@ -66,6 +66,10 @@ the obvious alternative is wrong.
 - `ValueError`: User input errors (empty username, user not found)
 - `RuntimeError`: Network failures, parsing errors, unexpected issues
 
+Outside crawlers, state an input check as `require(cond, msg)` from `ojhunt.core.checks`,
+which raises `ValueError`. Crawlers keep `if ...: raise`: each crawler file must stay
+copyable on its own ([ADR 0007](../../docs/adr/0007-label-cache-is-load-bearing.md)).
+
 ## Dependencies
 
 Never specify version numbers when adding dependencies. Use `uv add <package>` and let uv
