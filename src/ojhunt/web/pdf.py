@@ -388,12 +388,19 @@ def generate_pdf(
     # suppress_decorations prevents the page header/footer from being written
     # into the PDF text layer on overflow pages, which would otherwise corrupt
     # JSON extraction by pypdf (it injects visible text at page boundaries).
-    embedded = PdfEmbeddedData(
-        version=1,
-        exportedAt=datetime.now(UTC).isoformat(),
-        settings=settings,
-        history=history,
-    ).model_dump_json()
+    # ASCII-escaped on purpose: extract_data strips control characters to undo
+    # pypdf's line-wrap breaks, so any raw control character in a value (a C1
+    # character in a username, say) would be stripped along with them.
+    embedded = json.dumps(
+        PdfEmbeddedData(
+            version=1,
+            exportedAt=datetime.now(UTC).isoformat(),
+            settings=settings,
+            history=history,
+        ).model_dump(mode="json"),
+        ensure_ascii=True,
+        separators=(",", ":"),
+    )
     payload = f"{DATA_BEGIN}\n{embedded}\n{DATA_END}"
 
     pdf.suppress_decorations = True

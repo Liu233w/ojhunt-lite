@@ -200,6 +200,17 @@ def test_roundtrip_settings_and_history():
     assert extracted.history[0].totalSolved == 42
 
 
+@pytest.mark.parametrize("username", ["a\x85b", "caf\xe9\x9f"])
+def test_roundtrip_keeps_c1_control_characters(username):
+    settings = _settings(username)
+    snapshot = PdfSnapshot(totalSolved=1, totalSubmissions=1, username=username)
+    pdf_bytes = generate_pdf(settings, [_history_entry("2026-03-28", 1)], snapshot)
+
+    assert extract_data(pdf_bytes).settings == settings, (
+        "extract_data strips control characters, so the embedded JSON must escape them"
+    )
+
+
 def test_extract_data_invalid_pdf():
     with pytest.raises(ValueError, match="Could not read PDF"):
         extract_data(b"not a pdf")
