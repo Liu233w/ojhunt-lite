@@ -69,6 +69,12 @@ class TestParsePositional:
             parse_positional(["@codeforces"], None)
         assert "Empty username" in str(exc_info.value)
 
+    def test_empty_username_before_password_error(self):
+        """Test error when only a password precedes the @."""
+        with pytest.raises(ValueError) as exc_info:
+            parse_positional([":secret@codeforces"], None)
+        assert "Empty username" in str(exc_info.value)
+
     def test_empty_crawler_error(self):
         """Test error when @ has empty crawler."""
         with pytest.raises(ValueError) as exc_info:

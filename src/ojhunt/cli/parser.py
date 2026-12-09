@@ -226,6 +226,8 @@ def parse_positional(args: list[str], default_username: str | None) -> list[Quer
                 first_colon = credentials.find(":")
                 username = credentials[:first_colon]
                 password = credentials[first_colon + 1 :]
+                if not username:
+                    raise ValueError(f"Empty username in query: {arg}")
             else:
                 username = credentials
                 password = None
