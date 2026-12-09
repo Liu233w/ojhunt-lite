@@ -54,6 +54,25 @@ client = TestClient(app, follow_redirects=False)
 files = {"field": ("name.pdf", bytes_content, "application/pdf")}
 ```
 
+## Property tests
+
+Use Hypothesis `@given` for a pure function whose rule holds for every input (parsers, merges,
+round trips), next to its example tests. State the rule in the test, not as an `assert` inside
+the function: these inputs come from outside ([ADR 0018](../../docs/adr/0018-property-tests-with-hypothesis-only.md)).
+
+A property must state a rule that is not the function body written again: an inverse (parse
+undoes format), a law (order does not matter, adding never lowers a count), or agreement with
+a simpler model. A test that restates the implementation can only fail when the test itself is
+wrong. A function too small to have such a rule gets example tests only.
+
+To test a parser, draw from a small alphabet of its separators plus a letter or two, such as
+`st.text(st.sampled_from("ab:@"))`. Random Unicode text almost never puts the separators in the
+order that breaks a parser, so a plain `st.text()` property passes on a buggy one.
+
+A test that builds a PDF takes about half a second per example, so give it
+`@settings(max_examples=20, deadline=None)`. A failing slow test also shrinks slowly: expect
+minutes, not seconds, before Hypothesis prints the falsifying example.
+
 ## Prefer discovery over a hardcoded list
 
 A test that enumerates today's routes, crawlers, or files goes stale in silence: the thing it

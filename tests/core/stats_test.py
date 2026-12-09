@@ -2,6 +2,9 @@
 
 from types import SimpleNamespace
 
+from hypothesis import given
+from hypothesis import strategies as st
+
 from ojhunt.core.stats import collect_solved_problems, get_unique_solved
 
 
@@ -78,3 +81,43 @@ def test_unique_solved_dedupes_listed_but_adds_listless_raw():
 
 def test_unique_solved_empty():
     assert get_unique_solved([]) == 0
+
+
+_RESULTS = st.lists(
+    st.builds(
+        _result,
+        success=st.booleans(),
+        solved_list=st.none()
+        | st.lists(st.sampled_from(["1000", "1A", "hdu-1000", "cf-1A"])),
+        name=st.sampled_from(["hdu", "cf"]),
+        is_aggregator=st.booleans(),
+        solved=st.integers(min_value=0, max_value=100),
+    ),
+    max_size=6,
+)
+
+
+@given(_RESULTS, st.randoms())
+def test_result_order_does_not_matter(results, random):
+    shuffled = random.sample(results, len(results))
+    assert collect_solved_problems(shuffled) == collect_solved_problems(results)
+    assert get_unique_solved(shuffled) == get_unique_solved(results)
+
+
+@given(_RESULTS, _RESULTS)
+def test_more_results_never_lower_the_count(results, extra):
+    combined = results + extra
+    assert collect_solved_problems(results) <= collect_solved_problems(combined)
+    assert get_unique_solved(results) <= get_unique_solved(combined)
+
+
+@given(_RESULTS, _RESULTS)
+def test_failed_results_change_nothing(results, others):
+    failed = [SimpleNamespace(**vars(r) | {"success": False}) for r in others]
+    assert get_unique_solved(results + failed) == get_unique_solved(results)
+
+
+@given(_RESULTS)
+def test_repeated_listed_results_count_once(results):
+    listed = [r for r in results if r.solved_list]
+    assert collect_solved_problems(results + listed) == collect_solved_problems(results)
