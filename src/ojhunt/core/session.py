@@ -18,6 +18,8 @@ from typing import Any
 
 import aiohttp
 
+from ojhunt.core.checks import require
+
 PROJECT_URL = "https://github.com/Liu233w/ojhunt-lite"
 PROJECT_CONTACT = "support@ojhunt.com"
 INSTANCE_URL_ENV = "OJHUNT_INSTANCE_URL"
@@ -47,11 +49,11 @@ def _instance_url() -> str | None:
         return None
     # The value lands verbatim in a header, so whitespace (a newline above all) would
     # let a bad config inject one.
-    if not raw.startswith(("http://", "https://")) or any(c.isspace() for c in raw):
-        raise ValueError(
-            f"{INSTANCE_URL_ENV} must be an absolute http(s) URL without whitespace, "
-            f"got {raw!r}"
-        )
+    require(
+        raw.startswith(("http://", "https://")) and not any(c.isspace() for c in raw),
+        f"{INSTANCE_URL_ENV} must be an absolute http(s) URL without whitespace, "
+        f"got {raw!r}",
+    )
     return raw
 
 
